@@ -1,6 +1,8 @@
 package sqlancer.spark.oracle;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import sqlancer.IgnoreMeException;
@@ -11,10 +13,12 @@ import sqlancer.spark.SparkGlobalState;
 import sqlancer.spark.SparkSchema.SparkDataType;
 import sqlancer.spark.SparkToStringVisitor;
 import sqlancer.spark.ast.SparkAlias;
+import sqlancer.spark.ast.SparkColumnReference;
 import sqlancer.spark.ast.SparkExpression;
 import sqlancer.spark.gen.SparkExpressionGenerator.SparkAggregateFunction;
 
-// TLP of an aggregate: MIN, MAX, SUM or COUNT over all rows equals that over the three partitions' results.
+// TLP of an aggregate: MIN, MAX, SUM or COUNT over all rows equals that over the three partitions' results. Half the
+// time the aggregate is grouped by a column, and so are the partitions' results before they are merged.
 public class SparkTLPAggregateOracle extends SparkTLPBase {
 
     public SparkTLPAggregateOracle(SparkGlobalState state) {
@@ -36,15 +40,30 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
             type = Randomly.fromOptions(SparkDataType.values());
         }
         SparkExpression aggregate = gen.aggregate(func, type, 0);
-        select.setFetchColumns(List.of(aggregate));
-        String originalQuery = SparkToStringVisitor.asString(select);
-        String firstResult = getAggregateResult(originalQuery);
+        SparkExpression key = Randomly.getBoolean() ? new SparkColumnReference(Randomly.fromList(gen.getColumns()))
+                : null;
+        String merge = func == SparkAggregateFunction.COUNT || func == SparkAggregateFunction.COUNT_STAR ? "SUM"
+                : func.toString();
 
-        select.setFetchColumns(List.of(new SparkAlias(aggregate, "agg0")));
+        List<SparkExpression> fetch = new ArrayList<>();
+        if (key != null) {
+            fetch.add(key);
+            select.setGroupByExpressions(List.of(key));
+        }
+        fetch.add(aggregate);
+        select.setFetchColumns(fetch);
+        String originalQuery = SparkToStringVisitor.asString(select);
+        int columns = key == null ? 1 : 2;
+        List<String> firstResult = getRows(originalQuery, columns);
+
+        List<SparkExpression> aliased = new ArrayList<>();
+        if (key != null) {
+            aliased.add(new SparkAlias(key, "key0"));
+        }
+        aliased.add(new SparkAlias(aggregate, "agg0"));
+        select.setFetchColumns(aliased);
         StringBuilder metamorphic = new StringBuilder("SELECT ");
-        metamorphic.append(func == SparkAggregateFunction.COUNT || func == SparkAggregateFunction.COUNT_STAR ? "SUM"
-                : func.toString());
-        metamorphic.append("(agg0) FROM (");
+        metamorphic.append(key == null ? "" : "key0, ").append(merge).append("(agg0) FROM (");
         SparkExpression[] partitions = { predicate, negatedPredicate, isNullPredicate };
         for (int i = 0; i < partitions.length; i++) {
             if (i != 0) {
@@ -54,30 +73,47 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
             metamorphic.append(SparkToStringVisitor.asString(select));
         }
         metamorphic.append(") AS asdf");
+        if (key != null) {
+            metamorphic.append(" GROUP BY key0");
+        }
         String metamorphicQuery = metamorphic.toString();
-        String secondResult = getAggregateResult(metamorphicQuery);
+        List<String> secondResult = getRows(metamorphicQuery, columns);
         state.getState().getLocalState().log(
                 "--" + originalQuery + ";\n--" + metamorphicQuery + "\n-- " + firstResult + "\n-- " + secondResult);
-        if (firstResult == null ? secondResult != null
-                : !firstResult.contentEquals(secondResult == null ? "" : secondResult)) {
+        if (!firstResult.equals(secondResult)) {
             throw new AssertionError("the aggregates differ (" + firstResult + " and " + secondResult + ")\n"
                     + originalQuery + ";\n" + metamorphicQuery + ";");
         }
     }
 
-    private String getAggregateResult(String queryString) throws SQLException {
+    // The rows of a query, each as the text of its columns, sorted. An error can come with the first row, not with the
+    // statement: it is expected or not as one there is.
+    private List<String> getRows(String queryString, int columns) throws SQLException {
         if (state.getOptions().logEachSelect()) {
             state.getLogger().writeCurrent(queryString);
         }
         SQLQueryAdapter q = new SQLQueryAdapter(queryString, errors);
+        List<String> rows = new ArrayList<>();
         try (SQLancerResultSet result = q.executeAndGet(state)) {
             if (result == null) {
                 throw new IgnoreMeException();
             }
-            if (!result.next()) {
-                return null;
+            try {
+                while (result.next()) {
+                    StringBuilder row = new StringBuilder();
+                    for (int i = 1; i <= columns; i++) {
+                        row.append(i == 1 ? "" : "|").append(result.getString(i));
+                    }
+                    rows.add(row.toString());
+                }
+            } catch (SQLException e) {
+                if (errors.errorIsExpected(e.getMessage())) {
+                    throw new IgnoreMeException();
+                }
+                throw new AssertionError(queryString, e);
             }
-            return result.getString(1);
         }
+        Collections.sort(rows);
+        return rows;
     }
 }

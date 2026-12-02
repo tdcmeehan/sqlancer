@@ -723,9 +723,13 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 outputs.add(new SparkColumn(aggName, derivedAlias, aggType));
                 left.setFetchColumns(withAggregate);
                 if (Randomly.getBooleanWithRatherLowProbability()) {
+                    // Outside an aggregate, HAVING can name only the grouped columns, in subqueries too.
+                    List<SparkColumn> all = columns;
+                    restrictColumns(picked);
                     allowAggregates = true;
                     left.setHavingClause(generateCondition());
                     allowAggregates = false;
+                    restrictColumns(all);
                 }
                 query = left;
                 break;
