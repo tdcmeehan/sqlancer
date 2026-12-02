@@ -46,6 +46,9 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
     @Parameter(names = "--subquery-weight", description = "How many more times than other predicates EXISTS, IN and scalar subqueries are generated (0: as often)")
     public int subqueryWeight = 1;
 
+    @Parameter(names = "--subqueries-in-conditions", description = "Generate EXISTS, IN and scalar subqueries only in conditions (WHERE, ON, HAVING, and the operands of AND, OR and NOT in them), and scalar ones only as an operand of a comparison there", arity = 1)
+    public boolean subqueriesInConditions;
+
     @Parameter(names = "--max-rows-per-insert", description = "The most rows that one INSERT adds")
     public int maxRowsPerInsert = 8;
 

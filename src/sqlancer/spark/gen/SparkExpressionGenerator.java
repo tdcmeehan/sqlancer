@@ -71,6 +71,9 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     private List<SparkColumn> localColumns = new ArrayList<>();
     private int aliasCounter;
     private int subqueryDepth;
+    // Whether the expression being generated is a condition: a WHERE, ON or HAVING, or an operand of AND, OR or
+    // NOT in one. With --subqueries-in-conditions, EXISTS, IN and scalar subqueries are generated only there.
+    private boolean inCondition;
 
     public SparkExpressionGenerator(SparkGlobalState globalState) {
         this.globalState = globalState;
@@ -114,7 +117,8 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     @Override
     public SparkExpression generateConstant(SparkDataType type) {
         if (Randomly.getBooleanWithRatherLowProbability()) {
-            return typed(SparkConstant.createNullConstant(), type);
+            // A NULL of the type: an untyped NULL is VOID, which a CASE condition, for one, refuses.
+            return typed(SparkConstant.createTypedLiteral("CAST(NULL AS " + type.getSqlName() + ")"), type);
         }
         return typed(generateNonNullConstant(type), type);
     }
@@ -191,8 +195,22 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     }
 
     private SparkExpression generateBooleanNode(int depth) {
+        boolean condition = inCondition;
+        try {
+            return generateBooleanNode(depth, condition);
+        } finally {
+            inCondition = condition;
+        }
+    }
+
+    private boolean subqueriesAllowed() {
+        return !globalState.getDbmsSpecificOptions().subqueriesInConditions || inCondition;
+    }
+
+    private SparkExpression generateBooleanNode(int depth, boolean condition) {
         List<BooleanNode> options = new ArrayList<>(Arrays.asList(BooleanNode.values()));
-        if (subqueryDepth >= MAX_SUBQUERY_DEPTH || globalState.getSchema().getDatabaseTables().isEmpty()) {
+        if (subqueryDepth >= MAX_SUBQUERY_DEPTH || globalState.getSchema().getDatabaseTables().isEmpty()
+                || !subqueriesAllowed()) {
             options.remove(BooleanNode.EXISTS);
             options.remove(BooleanNode.IN_SUBQUERY);
             options.remove(BooleanNode.SCALAR_SUBQUERY_COMPARISON);
@@ -208,6 +226,9 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
         options.add(BooleanNode.AND);
         options.add(BooleanNode.OR);
         BooleanNode node = Randomly.fromList(options);
+        // The operands of AND, OR and NOT are conditions when the node is one; no other operand is.
+        inCondition = condition && (node == BooleanNode.AND || node == BooleanNode.OR || node == BooleanNode.NOT
+                || node == BooleanNode.FACTORED_OR);
         SparkDataType operandType;
         switch (node) {
         case COMPARISON:
@@ -303,7 +324,8 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     private SparkExpression generateNumericNode(SparkDataType type, int depth) {
         List<String> options = new ArrayList<>(
                 Arrays.asList("ARITH", "ARITH", "NEG", "ABS", "COALESCE", "NULLIF", "CASE", "IF", "GREATEST", "CAST"));
-        if (subqueryDepth < MAX_SUBQUERY_DEPTH && !globalState.getSchema().getDatabaseTables().isEmpty()) {
+        if (subqueryDepth < MAX_SUBQUERY_DEPTH && !globalState.getSchema().getDatabaseTables().isEmpty()
+                && !globalState.getDbmsSpecificOptions().subqueriesInConditions) {
             options.add("SCALAR_SUBQUERY");
         }
         switch (Randomly.fromList(options)) {
@@ -460,7 +482,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
 
     public SparkExpression generateHavingClause() {
         allowAggregates = true;
-        SparkExpression expr = generateExpression(SparkDataType.BOOLEAN);
+        SparkExpression expr = generateCondition();
         allowAggregates = false;
         return expr;
     }
@@ -521,12 +543,11 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 // Mostly an equality of an inner and an outer column, the correlation Spark decorrelates.
                 where = generateCrossComparison(1);
                 if (Randomly.getBoolean()) {
-                    where = new SparkBinaryOperation(where, generateExpression(SparkDataType.BOOLEAN),
-                            SparkBinaryLogicalOperator.AND);
+                    where = new SparkBinaryOperation(where, generateCondition(), SparkBinaryLogicalOperator.AND);
                 }
                 columns = inner;
             } else if (Randomly.getBoolean()) {
-                where = generateExpression(SparkDataType.BOOLEAN);
+                where = generateCondition();
             }
             select.setWhereClause(where);
             if (!correlated && kind != SubqueryKind.SCALAR && Randomly.getBooleanWithRatherLowProbability()) {
@@ -628,8 +649,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 if (type != JoinType.CROSS) {
                     on = generateCrossComparison(1);
                     if (Randomly.getBooleanWithRatherLowProbability()) {
-                        on = new SparkBinaryOperation(on, generateExpression(SparkDataType.BOOLEAN),
-                                SparkBinaryLogicalOperator.AND);
+                        on = new SparkBinaryOperation(on, generateCondition(), SparkBinaryLogicalOperator.AND);
                     }
                 }
                 joins.add(new SparkJoin(items.get(i), type, on));
@@ -678,7 +698,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
             left.setFromList(List.of(new SparkAliasedTableReference(table, source)));
             left.setFetchColumns(fetch);
             if (Randomly.getBoolean()) {
-                left.setWhereClause(generateExpression(SparkDataType.BOOLEAN));
+                left.setWhereClause(generateCondition());
             }
             SparkExpression query;
             switch (Randomly.fromOptions("PLAIN", "DISTINCT", "GROUP", "SETOP", "SETOP", "LIMIT")) {
@@ -704,7 +724,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 left.setFetchColumns(withAggregate);
                 if (Randomly.getBooleanWithRatherLowProbability()) {
                     allowAggregates = true;
-                    left.setHavingClause(generateExpression(SparkDataType.BOOLEAN));
+                    left.setHavingClause(generateCondition());
                     allowAggregates = false;
                 }
                 query = left;
@@ -726,7 +746,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 }
                 right.setFetchColumns(rightFetch);
                 if (Randomly.getBoolean()) {
-                    right.setWhereClause(generateExpression(SparkDataType.BOOLEAN));
+                    right.setWhereClause(generateCondition());
                 }
                 query = new SparkSetOperation(left, right, SetOperator.getRandom());
                 break;
@@ -769,6 +789,17 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
         return new SparkSelect();
     }
 
+    // A condition: of a WHERE, an ON or a HAVING.
+    public SparkExpression generateCondition() {
+        boolean previous = inCondition;
+        inCondition = true;
+        try {
+            return generateExpression(SparkDataType.BOOLEAN);
+        } finally {
+            inCondition = previous;
+        }
+    }
+
     @Override
     public SparkExpression generateBooleanExpression() {
         if (itemColumns.size() > 1 && Randomly.getBoolean()) {
@@ -778,10 +809,10 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 joinCondition = new SparkBinaryOperation(joinCondition, generateCrossComparison(1),
                         SparkBinaryLogicalOperator.AND);
             }
-            return typed(new SparkBinaryOperation(joinCondition, generateExpression(SparkDataType.BOOLEAN),
-                    SparkBinaryLogicalOperator.AND), SparkDataType.BOOLEAN);
+            return typed(new SparkBinaryOperation(joinCondition, generateCondition(), SparkBinaryLogicalOperator.AND),
+                    SparkDataType.BOOLEAN);
         }
-        return generateExpression(SparkDataType.BOOLEAN);
+        return generateCondition();
     }
 
     @Override
