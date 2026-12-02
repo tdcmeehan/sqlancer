@@ -41,7 +41,10 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
         } else {
             type = Randomly.fromOptions(SparkDataType.values());
         }
-        SparkExpression aggregate = gen.aggregate(func, type, 0);
+        // MIN and MAX of the distinct values are those of all values: the partitions merge them alike.
+        boolean distinct = (func == SparkAggregateFunction.MIN || func == SparkAggregateFunction.MAX)
+                && Randomly.getBooleanWithRatherLowProbability();
+        SparkExpression aggregate = distinct ? gen.distinctAggregate(func, type, 0) : gen.aggregate(func, type, 0);
         SparkExpression key = Randomly.getBoolean() ? new SparkColumnReference(Randomly.fromList(gen.getColumns()))
                 : null;
         String merge = func == SparkAggregateFunction.COUNT || func == SparkAggregateFunction.COUNT_STAR ? "SUM"
