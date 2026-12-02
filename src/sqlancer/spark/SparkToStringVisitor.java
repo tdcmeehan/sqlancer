@@ -1,5 +1,7 @@
 package sqlancer.spark;
 
+import java.util.List;
+
 import sqlancer.common.ast.newast.NewToStringVisitor;
 import sqlancer.spark.ast.SparkAliasedTableReference;
 import sqlancer.spark.ast.SparkCaseWhen;
@@ -13,6 +15,7 @@ import sqlancer.spark.ast.SparkJoin;
 import sqlancer.spark.ast.SparkScalarSubquery;
 import sqlancer.spark.ast.SparkSelect;
 import sqlancer.spark.ast.SparkSetOperation;
+import sqlancer.spark.ast.SparkWindowFunction;
 
 public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
 
@@ -40,6 +43,8 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
             visit((SparkDerivedTable) expr);
         } else if (expr instanceof SparkAliasedTableReference) {
             visit((SparkAliasedTableReference) expr);
+        } else if (expr instanceof SparkWindowFunction) {
+            visit((SparkWindowFunction) expr);
         } else {
             throw new AssertionError(expr.getClass());
         }
@@ -69,7 +74,32 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         }
         if (!select.getGroupByExpressions().isEmpty()) {
             sb.append(" GROUP BY ");
-            visit(select.getGroupByExpressions());
+            switch (select.getGrouping()) {
+            case ROLLUP:
+            case CUBE:
+                sb.append(select.getGrouping()).append("(");
+                visit(select.getGroupByExpressions());
+                sb.append(")");
+                break;
+            case SETS:
+                sb.append("GROUPING SETS (");
+                for (int i = 0; i < select.getGroupingSets().size(); i++) {
+                    sb.append(i == 0 ? "(" : ", (");
+                    List<Integer> set = select.getGroupingSets().get(i);
+                    for (int j = 0; j < set.size(); j++) {
+                        if (j != 0) {
+                            sb.append(", ");
+                        }
+                        visit(select.getGroupByExpressions().get(set.get(j)));
+                    }
+                    sb.append(")");
+                }
+                sb.append(")");
+                break;
+            default:
+                visit(select.getGroupByExpressions());
+                break;
+            }
         }
         if (select.getHavingClause() != null) {
             sb.append(" HAVING ");
@@ -180,6 +210,18 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         visit(derived.getQuery());
         sb.append(") AS ");
         sb.append(derived.getAlias().getName());
+    }
+
+    private void visit(SparkWindowFunction window) {
+        sb.append(window.getName()).append("() OVER (");
+        if (!window.getPartitionBy().isEmpty()) {
+            sb.append("PARTITION BY ");
+            visit(window.getPartitionBy());
+            sb.append(" ");
+        }
+        sb.append("ORDER BY ");
+        visit(window.getOrderBy());
+        sb.append(")");
     }
 
     private void visit(SparkAliasedTableReference ref) {
