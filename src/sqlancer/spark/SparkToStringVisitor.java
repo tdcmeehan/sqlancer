@@ -1,12 +1,22 @@
 package sqlancer.spark;
 
+import java.util.List;
+
 import sqlancer.common.ast.newast.NewToStringVisitor;
-import sqlancer.common.ast.newast.TableReferenceNode;
+import sqlancer.spark.ast.SparkAliasedTableReference;
+import sqlancer.spark.ast.SparkCaseWhen;
 import sqlancer.spark.ast.SparkCastOperation;
 import sqlancer.spark.ast.SparkConstant;
+import sqlancer.spark.ast.SparkDerivedTable;
+import sqlancer.spark.ast.SparkDistinctArgument;
+import sqlancer.spark.ast.SparkExists;
 import sqlancer.spark.ast.SparkExpression;
+import sqlancer.spark.ast.SparkInSubquery;
 import sqlancer.spark.ast.SparkJoin;
+import sqlancer.spark.ast.SparkScalarSubquery;
 import sqlancer.spark.ast.SparkSelect;
+import sqlancer.spark.ast.SparkSetOperation;
+import sqlancer.spark.ast.SparkWindowFunction;
 
 public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
 
@@ -20,6 +30,25 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
             visit((SparkJoin) expr);
         } else if (expr instanceof SparkCastOperation) {
             visit((SparkCastOperation) expr);
+        } else if (expr instanceof SparkCaseWhen) {
+            visit((SparkCaseWhen) expr);
+        } else if (expr instanceof SparkExists) {
+            visit((SparkExists) expr);
+        } else if (expr instanceof SparkInSubquery) {
+            visit((SparkInSubquery) expr);
+        } else if (expr instanceof SparkScalarSubquery) {
+            visit((SparkScalarSubquery) expr);
+        } else if (expr instanceof SparkSetOperation) {
+            visit((SparkSetOperation) expr);
+        } else if (expr instanceof SparkDerivedTable) {
+            visit((SparkDerivedTable) expr);
+        } else if (expr instanceof SparkAliasedTableReference) {
+            visit((SparkAliasedTableReference) expr);
+        } else if (expr instanceof SparkWindowFunction) {
+            visit((SparkWindowFunction) expr);
+        } else if (expr instanceof SparkDistinctArgument) {
+            sb.append("DISTINCT ");
+            visit(((SparkDistinctArgument) expr).getExpr());
         } else {
             throw new AssertionError(expr.getClass());
         }
@@ -35,13 +64,13 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
             sb.append("DISTINCT ");
         }
         visit(select.getFetchColumns());
-        sb.append(" FROM ");
-        visit(select.getFromList());
-        if (!select.getFromList().isEmpty() && !select.getJoinList().isEmpty()) {
-            sb.append(", ");
+        if (!select.getFromList().isEmpty()) {
+            sb.append(" FROM ");
+            visit(select.getFromList());
         }
-        if (!select.getJoinList().isEmpty()) {
-            visit(select.getJoinList());
+        // A JOIN joins the item of the FROM list before it.
+        for (SparkExpression join : select.getJoinList()) {
+            visit(join);
         }
         if (select.getWhereClause() != null) {
             sb.append(" WHERE ");
@@ -49,7 +78,32 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         }
         if (!select.getGroupByExpressions().isEmpty()) {
             sb.append(" GROUP BY ");
-            visit(select.getGroupByExpressions());
+            switch (select.getGrouping()) {
+            case ROLLUP:
+            case CUBE:
+                sb.append(select.getGrouping()).append("(");
+                visit(select.getGroupByExpressions());
+                sb.append(")");
+                break;
+            case SETS:
+                sb.append("GROUPING SETS (");
+                for (int i = 0; i < select.getGroupingSets().size(); i++) {
+                    sb.append(i == 0 ? "(" : ", (");
+                    List<Integer> set = select.getGroupingSets().get(i);
+                    for (int j = 0; j < set.size(); j++) {
+                        if (j != 0) {
+                            sb.append(", ");
+                        }
+                        visit(select.getGroupByExpressions().get(set.get(j)));
+                    }
+                    sb.append(")");
+                }
+                sb.append(")");
+                break;
+            default:
+                visit(select.getGroupByExpressions());
+                break;
+            }
         }
         if (select.getHavingClause() != null) {
             sb.append(" HAVING ");
@@ -63,8 +117,6 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
             sb.append(" LIMIT ");
             visit(select.getLimitClause());
         }
-        // Spark supports OFFSET, though strictly usually with LIMIT or in newer
-        // versions
         if (select.getOffsetClause() != null) {
             sb.append(" OFFSET ");
             visit(select.getOffsetClause());
@@ -88,7 +140,6 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         case LEFT_SEMI:
             sb.append(" LEFT SEMI JOIN ");
             break;
-        // Spark also supports LEFT ANTI, which Hive might lack in some older versions
         case LEFT_ANTI:
             sb.append(" LEFT ANTI JOIN ");
             break;
@@ -98,7 +149,7 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         default:
             throw new UnsupportedOperationException("Join type not supported in Spark visitor: " + join.getJoinType());
         }
-        visit((TableReferenceNode<SparkExpression, SparkSchema.SparkTable>) join.getRightTable());
+        visit(join.getRightTable());
         if (join.getOnClause() != null) {
             sb.append(" ON ");
             visit(join.getOnClause());
@@ -109,8 +160,78 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
         sb.append("CAST(");
         visit(cast.getExpression());
         sb.append(" AS ");
-        sb.append(cast.getType());
+        sb.append(cast.getType().getSqlName());
         sb.append(")");
+    }
+
+    private void visit(SparkCaseWhen caseWhen) {
+        sb.append("(CASE");
+        for (int i = 0; i < caseWhen.getConditions().size(); i++) {
+            sb.append(" WHEN ");
+            visit(caseWhen.getConditions().get(i));
+            sb.append(" THEN ");
+            visit(caseWhen.getExpressions().get(i));
+        }
+        if (caseWhen.getElseExpr() != null) {
+            sb.append(" ELSE ");
+            visit(caseWhen.getElseExpr());
+        }
+        sb.append(" END)");
+    }
+
+    private void visit(SparkExists exists) {
+        sb.append(exists.isNegated() ? "(NOT EXISTS (" : "(EXISTS (");
+        visit(exists.getSubquery());
+        sb.append("))");
+    }
+
+    private void visit(SparkInSubquery in) {
+        sb.append("(");
+        visit(in.getLeft());
+        sb.append(in.isNegated() ? " NOT IN (" : " IN (");
+        visit(in.getSubquery());
+        sb.append("))");
+    }
+
+    private void visit(SparkScalarSubquery subquery) {
+        sb.append("(");
+        visit(subquery.getSubquery());
+        sb.append(")");
+    }
+
+    private void visit(SparkSetOperation setOperation) {
+        sb.append("(");
+        visit(setOperation.getLeft());
+        sb.append(") ");
+        sb.append(setOperation.getOperator().getTextRepresentation());
+        sb.append(" (");
+        visit(setOperation.getRight());
+        sb.append(")");
+    }
+
+    private void visit(SparkDerivedTable derived) {
+        sb.append("(");
+        visit(derived.getQuery());
+        sb.append(") AS ");
+        sb.append(derived.getAlias().getName());
+    }
+
+    private void visit(SparkWindowFunction window) {
+        sb.append(window.getName()).append("() OVER (");
+        if (!window.getPartitionBy().isEmpty()) {
+            sb.append("PARTITION BY ");
+            visit(window.getPartitionBy());
+            sb.append(" ");
+        }
+        sb.append("ORDER BY ");
+        visit(window.getOrderBy());
+        sb.append(")");
+    }
+
+    private void visit(SparkAliasedTableReference ref) {
+        sb.append(ref.getTable().getName());
+        sb.append(" AS ");
+        sb.append(ref.getAlias().getName());
     }
 
     public static String asString(SparkExpression expr) {

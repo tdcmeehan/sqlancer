@@ -20,10 +20,35 @@ import sqlancer.spark.SparkSchema.SparkTable;
 public class SparkSchema extends AbstractSchema<SparkGlobalState, SparkTable> {
 
     public enum SparkDataType {
-        STRING, INTEGER, DOUBLE, BOOLEAN, TIMESTAMP, DATE;
+        STRING("STRING"), INTEGER("INT"), BIGINT("BIGINT"), DOUBLE("DOUBLE"), DECIMAL("DECIMAL(10,2)"),
+        BOOLEAN("BOOLEAN"), TIMESTAMP("TIMESTAMP"), DATE("DATE");
+
+        private final String sqlName;
+
+        SparkDataType(String sqlName) {
+            this.sqlName = sqlName;
+        }
+
+        public String getSqlName() {
+            return sqlName;
+        }
+
+        public boolean isNumeric() {
+            return this == INTEGER || this == BIGINT || this == DOUBLE || this == DECIMAL;
+        }
+
+        public boolean isExact() {
+            return this == INTEGER || this == BIGINT || this == DECIMAL;
+        }
 
         public static SparkDataType getRandomType() {
             return Randomly.fromList(Arrays.asList(values()));
+        }
+
+        // Join keys and grouping keys are mostly integers, so that equal values meet often.
+        public static SparkDataType getRandomColumnType() {
+            return Randomly.fromOptions(INTEGER, INTEGER, INTEGER, BIGINT, DECIMAL, DECIMAL, STRING, STRING, DOUBLE,
+                    BOOLEAN, DATE, TIMESTAMP);
         }
     }
 
@@ -84,9 +109,10 @@ public class SparkSchema extends AbstractSchema<SparkGlobalState, SparkTable> {
                 while (rs.next()) {
                     String columnName = rs.getString("col_name");
                     String dataType = rs.getString("data_type");
-                    // Filter out Spark partition info or comments usually at bottom of describe
+                    // The columns end at the first empty or "#" row: the sections after it (partitioning, column
+                    // default values) name columns again.
                     if (columnName.startsWith("#") || columnName.isEmpty()) {
-                        continue;
+                        break;
                     }
 
                     columns.add(new SparkColumn(columnName, null, getColumnType(dataType)));
@@ -101,10 +127,16 @@ public class SparkSchema extends AbstractSchema<SparkGlobalState, SparkTable> {
         if (upper.startsWith("STRING") || upper.startsWith("VARCHAR") || upper.startsWith("CHAR")) {
             return SparkDataType.STRING;
         }
-        if (upper.startsWith("INT") || upper.startsWith("BIGINT") || upper.startsWith("SMALLINT")) {
+        if (upper.startsWith("BIGINT")) {
+            return SparkDataType.BIGINT;
+        }
+        if (upper.startsWith("INT") || upper.startsWith("SMALLINT") || upper.startsWith("TINYINT")) {
             return SparkDataType.INTEGER;
         }
-        if (upper.startsWith("DOUBLE") || upper.startsWith("FLOAT") || upper.startsWith("DECIMAL")) {
+        if (upper.startsWith("DECIMAL")) {
+            return SparkDataType.DECIMAL;
+        }
+        if (upper.startsWith("DOUBLE") || upper.startsWith("FLOAT")) {
             return SparkDataType.DOUBLE;
         }
         if (upper.startsWith("BOOLEAN")) {

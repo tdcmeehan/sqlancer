@@ -160,6 +160,25 @@ public abstract class SparkConstant implements SparkExpression {
         }
     }
 
+    // A literal of a given type, as its SQL text.
+    public static class SparkTypedLiteral extends SparkConstant {
+
+        private final String text;
+
+        public SparkTypedLiteral(String text) {
+            this.text = text;
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
+    }
+
+    public static SparkConstant createTypedLiteral(String text) {
+        return new SparkTypedLiteral(text);
+    }
+
     public static SparkConstant createNullConstant() {
         return new SparkNullConstant();
     }
