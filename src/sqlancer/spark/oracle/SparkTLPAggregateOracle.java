@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import sqlancer.ComparatorHelper;
 import sqlancer.IgnoreMeException;
 import sqlancer.Randomly;
 import sqlancer.common.query.SQLQueryAdapter;
@@ -103,7 +104,8 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
         }
     }
 
-    // The rows of a query, each as the text of its columns, sorted. An error can come with the first row, not with the
+    // The rows of a query, each as the text of its columns, sorted. -0.0 is 0.0: MIN and MAX may keep either, since
+    // they compare equal. An error can come with the first row, not with the
     // statement: it is expected or not as one there is.
     private List<String> getRows(String queryString, int columns) throws SQLException {
         if (state.getOptions().logEachSelect()) {
@@ -119,7 +121,8 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
                 while (result.next()) {
                     StringBuilder row = new StringBuilder();
                     for (int i = 1; i <= columns; i++) {
-                        row.append(i == 1 ? "" : "|").append(result.getString(i));
+                        row.append(i == 1 ? "" : "|")
+                                .append(ComparatorHelper.canonicalizeResultValue(result.getString(i)));
                     }
                     rows.add(row.toString());
                 }
