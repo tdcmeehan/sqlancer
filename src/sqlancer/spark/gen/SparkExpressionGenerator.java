@@ -191,7 +191,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
 
     private enum BooleanNode {
         COMPARISON, CROSS_COMPARISON, AND, OR, NOT, IS_NULL, BETWEEN, IN_LIST, LIKE, EXISTS, IN_SUBQUERY,
-        SCALAR_SUBQUERY_COMPARISON, CASE, COALESCE, FACTORED_OR
+        SCALAR_SUBQUERY_COMPARISON, CASE, COALESCE, FACTORED_OR, CAST_COMPARISON, NULL_BRANCH
     }
 
     private SparkExpression generateBooleanNode(int depth) {
@@ -282,6 +282,21 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
         case COALESCE:
             return function(SparkFunctionName.COALESCE,
                     generateExpressions(SparkDataType.BOOLEAN, Randomly.smallNumber() + 2, depth + 1));
+        case CAST_COMPARISON:
+            return generateCastComparison();
+        case NULL_BRANCH:
+            // A NULL branch of an IF or a CASE, which a predicate may read as false.
+            SparkExpression nullBranch = SparkConstant.createTypedLiteral("CAST(NULL AS BOOLEAN)");
+            SparkExpression other = generateExpression(SparkDataType.BOOLEAN, depth + 1);
+            SparkExpression test = generateExpression(SparkDataType.BOOLEAN, depth + 1);
+            switch (Randomly.fromOptions(0, 1, 2)) {
+            case 0:
+                return function(SparkFunctionName.IF, List.of(test, nullBranch, other));
+            case 1:
+                return function(SparkFunctionName.IF, List.of(test, other, nullBranch));
+            default:
+                return new SparkCaseWhen(List.of(test), List.of(other), null);
+            }
         case FACTORED_OR:
             // (k AND a) OR (k AND b): a condition that a common factor of an OR implies.
             SparkExpression common = generateCrossComparison(depth + 1);
@@ -294,6 +309,56 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
         default:
             throw new AssertionError(node);
         }
+    }
+
+    // A column cast to a wider type, compared with a literal of that type at or beyond the range of the column's own:
+    // what an optimizer unwraps into a comparison of the column itself.
+    private SparkExpression generateCastComparison() {
+        List<SparkColumn> candidates = columns.stream()
+                .filter(c -> c.getType() == SparkDataType.INTEGER || c.getType() == SparkDataType.BIGINT
+                        || c.getType() == SparkDataType.DECIMAL || c.getType() == SparkDataType.DATE)
+                .collect(Collectors.toList());
+        if (candidates.isEmpty()) {
+            return generateLeafNode(SparkDataType.BOOLEAN);
+        }
+        SparkColumn column = Randomly.fromList(candidates);
+        SparkDataType target;
+        String literal;
+        switch (column.getType()) {
+        case INTEGER:
+            target = Randomly.fromOptions(SparkDataType.BIGINT, SparkDataType.DECIMAL, SparkDataType.DOUBLE);
+            if (target == SparkDataType.BIGINT) {
+                literal = Randomly.fromOptions("2147483647L", "2147483648L", "-2147483648L", "-2147483649L", "2L",
+                        "0L");
+            } else if (target == SparkDataType.DECIMAL) {
+                literal = Randomly.fromOptions("1.50", "2.00", "-0.50", "2147483648.00", "0.00");
+            } else {
+                literal = Randomly.fromOptions("1.5D", "2.0D", "-0.5D", "2.147483648E9D", "0.0D");
+            }
+            break;
+        case BIGINT:
+            target = Randomly.fromOptions(SparkDataType.DECIMAL, SparkDataType.DOUBLE);
+            literal = target == SparkDataType.DECIMAL ? Randomly.fromOptions("1.50", "3.00", "-2.25", "0.00")
+                    : Randomly.fromOptions("1.5D", "3.0D", "9.223372036854775807E18D", "0.0D");
+            break;
+        case DECIMAL:
+            target = SparkDataType.DOUBLE;
+            literal = Randomly.fromOptions("1.25D", "1.255D", "-1.25D", "10.75D", "0.0D");
+            break;
+        default:
+            target = SparkDataType.TIMESTAMP;
+            literal = Randomly.fromOptions("TIMESTAMP '2024-01-02 00:00:00'", "TIMESTAMP '2024-01-02 12:00:00'",
+                    "TIMESTAMP '2024-01-01 23:59:59'");
+            break;
+        }
+        SparkExpression cast = new SparkCastOperation(new SparkColumnReference(column), target);
+        if (Randomly.getBooleanWithRatherLowProbability()) {
+            return new SparkInOperation(cast,
+                    List.of(SparkConstant.createTypedLiteral(literal), SparkConstant.createTypedLiteral(literal)),
+                    Randomly.getBoolean());
+        }
+        return new SparkBinaryOperation(cast, SparkConstant.createTypedLiteral(literal),
+                SparkBinaryComparisonOperator.getRandom());
     }
 
     // A comparison of columns of two FROM items, mostly an equality: a join condition.
@@ -701,7 +766,8 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 left.setWhereClause(generateCondition());
             }
             SparkExpression query;
-            switch (Randomly.fromOptions("PLAIN", "DISTINCT", "GROUP", "SETOP", "SETOP", "LIMIT")) {
+            switch (Randomly.fromOptions("PLAIN", "DISTINCT", "GROUP", "SETOP", "SETOP", "LIMIT", "UNION_LIMIT",
+                    "JOIN_LIMIT")) {
             case "DISTINCT":
                 left.setDistinct(true);
                 query = left;
@@ -764,6 +830,40 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 left.setLimitClause(SparkConstant.createIntConstant(Randomly.fromOptions(0, 1, 2, 3, 5)));
                 query = left;
                 break;
+            case "UNION_LIMIT":
+                // (SELECT ... UNION ALL SELECT ...) ORDER BY every column LIMIT n: a limit over a union.
+                SparkTable second = globalState.getSchema().getRandomTable();
+                SparkTable secondAlias = aliasOf(second, freshAlias("s"));
+                columns = secondAlias.getColumns();
+                localColumns = secondAlias.getColumns();
+                itemColumns = List.of(secondAlias.getColumns());
+                SparkSelect other2 = new SparkSelect();
+                other2.setFromList(List.of(new SparkAliasedTableReference(second, secondAlias)));
+                List<SparkExpression> otherFetch = new ArrayList<>();
+                for (int i = 0; i < picked.size(); i++) {
+                    otherFetch.add(new SparkAlias(new SparkCastOperation(generateExpression(picked.get(i).getType()),
+                            picked.get(i).getType()), "c" + i));
+                }
+                other2.setFetchColumns(otherFetch);
+                query = limited(new SparkSetOperation(left, other2, SetOperator.UNION_ALL), outputs);
+                break;
+            case "JOIN_LIMIT":
+                // SELECT ... FROM a LEFT JOIN b ON ... ORDER BY every column LIMIT n: a limit over an outer join.
+                SparkTable joined = globalState.getSchema().getRandomTable();
+                SparkTable joinedAlias = aliasOf(joined, freshAlias("s"));
+                List<SparkColumn> both = new ArrayList<>(source.getColumns());
+                both.addAll(joinedAlias.getColumns());
+                columns = both;
+                localColumns = both;
+                List<List<SparkColumn>> items = new ArrayList<>();
+                items.add(source.getColumns());
+                items.add(joinedAlias.getColumns());
+                itemColumns = items;
+                left.setJoinList(List.of(new SparkJoin(new SparkAliasedTableReference(joined, joinedAlias),
+                        Randomly.fromOptions(JoinType.LEFT_OUTER, JoinType.RIGHT_OUTER, JoinType.FULL_OUTER),
+                        generateCrossComparison(1))));
+                query = limited(left, outputs);
+                break;
             default:
                 query = left;
                 break;
@@ -776,6 +876,27 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
             itemColumns = outerItems;
             allowAggregates = outerAggregates;
         }
+    }
+
+    // SELECT the columns of query FROM (query) ORDER BY every column LIMIT n: the rows that LIMIT keeps are the same in
+    // every plan.
+    private SparkSelect limited(SparkExpression query, List<SparkColumn> outputs) {
+        List<SparkColumn> innerColumns = new ArrayList<>();
+        SparkTable inner = new SparkTable(freshAlias("u"), innerColumns, false);
+        List<SparkExpression> fetch = new ArrayList<>();
+        List<SparkExpression> orderBy = new ArrayList<>();
+        for (int i = 0; i < outputs.size(); i++) {
+            SparkColumn column = new SparkColumn(outputs.get(i).getName(), inner, outputs.get(i).getType());
+            innerColumns.add(column);
+            fetch.add(new SparkAlias(new SparkColumnReference(column), outputs.get(i).getName()));
+            orderBy.add(new SparkPostfixText(SparkConstant.createIntConstant(i + 1), ""));
+        }
+        SparkSelect outer = new SparkSelect();
+        outer.setFromList(List.of(new SparkDerivedTable(query, inner)));
+        outer.setFetchColumns(fetch);
+        outer.setOrderByClauses(orderBy);
+        outer.setLimitClause(SparkConstant.createIntConstant(Randomly.fromOptions(0, 1, 2, 3, 5)));
+        return outer;
     }
 
     @Override
