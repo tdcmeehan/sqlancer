@@ -1008,6 +1008,10 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     public void groupInSets(SparkSelect select) {
         int n = select.getGroupByExpressions().size();
         Grouping grouping = Randomly.fromOptions(Grouping.ROLLUP, Grouping.CUBE, Grouping.SETS);
+        // CUBE of n expressions is 2^n grouping sets: past a few, a query of small tables runs for minutes.
+        if (grouping == Grouping.CUBE && n > 3) {
+            grouping = Grouping.ROLLUP;
+        }
         List<List<Integer>> sets = new ArrayList<>();
         if (grouping == Grouping.SETS) {
             List<Integer> all = new ArrayList<>();
