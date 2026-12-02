@@ -15,10 +15,17 @@ import com.beust.jcommander.Parameters;
 
 import sqlancer.DBMSSpecificOptions;
 import sqlancer.OracleFactory;
+import sqlancer.common.oracle.CompositeTestOracle;
+import sqlancer.common.oracle.EETOracle;
+import sqlancer.common.oracle.NoRECOracle;
 import sqlancer.common.oracle.TLPWhereOracle;
 import sqlancer.common.oracle.TestOracle;
 import sqlancer.common.query.ExpectedErrors;
 import sqlancer.spark.gen.SparkExpressionGenerator;
+import sqlancer.spark.oracle.SparkTLPAggregateOracle;
+import sqlancer.spark.oracle.SparkTLPDistinctOracle;
+import sqlancer.spark.oracle.SparkTLPGroupByOracle;
+import sqlancer.spark.oracle.SparkTLPHavingOracle;
 
 @Parameters(separators = "=", commandDescription = "Spark SQL over Spark Connect (default port: "
         + SparkOptions.DEFAULT_PORT + ", default host: " + SparkOptions.DEFAULT_HOST + ")")
@@ -36,6 +43,15 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
     @Parameter(names = "--expected-errors-file", description = "A file of further expected errors, one per line: a substring of the error message, or a regular expression after 'regex:'. Empty lines and lines that start with '#' are skipped")
     public String expectedErrorsFile;
 
+    @Parameter(names = "--subquery-weight", description = "How many more times than other predicates EXISTS, IN and scalar subqueries are generated (0: as often)")
+    public int subqueryWeight = 1;
+
+    @Parameter(names = "--max-rows-per-insert", description = "The most rows that one INSERT adds")
+    public int maxRowsPerInsert = 8;
+
+    @Parameter(names = "--empty-table-probability", description = "The probability, in percent, that a table gets no rows")
+    public int emptyTableProbability = 10;
+
     private List<String> extraErrors;
     private List<String> extraRegexErrors;
 
@@ -44,8 +60,57 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
             @Override
             public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
                 SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
-                ExpectedErrors expectedErrors = SparkErrors.expressionErrors(globalState);
-                return new TLPWhereOracle<>(globalState, gen, expectedErrors);
+                return new TLPWhereOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        NoREC {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
+                return new NoRECOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        TLPAggregate {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPAggregateOracle(globalState);
+            }
+        },
+        TLPGroupBy {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPGroupByOracle(globalState);
+            }
+        },
+        TLPDistinct {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPDistinctOracle(globalState);
+            }
+        },
+        TLPHaving {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPHavingOracle(globalState);
+            }
+        },
+        EET {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
+                return new EETOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        QueryPartitioning {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws Exception {
+                List<TestOracle<SparkGlobalState>> oracles = new ArrayList<>();
+                oracles.add(TLPWhere.create(globalState));
+                oracles.add(TLPAggregate.create(globalState));
+                oracles.add(TLPGroupBy.create(globalState));
+                oracles.add(TLPDistinct.create(globalState));
+                oracles.add(TLPHaving.create(globalState));
+                return new CompositeTestOracle<>(oracles, globalState);
             }
         };
     }

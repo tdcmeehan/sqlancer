@@ -9,4 +9,8 @@ public class SparkUnaryPrefixOperation extends NewUnaryPrefixOperatorNode<SparkE
         super(expr, op);
     }
 
+    public Operator getOp() {
+        return op;
+    }
+
 }

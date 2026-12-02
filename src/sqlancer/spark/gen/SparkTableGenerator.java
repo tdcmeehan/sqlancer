@@ -27,7 +27,6 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
 
     private final SparkGlobalState globalState;
     private final String tableName;
-    private final SparkExpressionGenerator gen;
     private final SparkTable table;
     private final List<SparkColumn> columnsToBeAdded = new ArrayList<>();
 
@@ -35,7 +34,6 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
         this.tableName = tableName;
         this.globalState = globalState;
         this.table = new SparkTable(tableName, columnsToBeAdded, false);
-        this.gen = new SparkExpressionGenerator(globalState).setColumns(columnsToBeAdded);
         this.canAffectSchema = true;
         this.canonicalizeString = false;
     }
@@ -49,7 +47,7 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
         int columnCount = Randomly.smallNumber() + 1;
         for (int i = 0; i < columnCount; i++) {
             String columnName = DBMSCommon.createColumnName(i);
-            SparkDataType type = SparkSchema.SparkDataType.getRandomType();
+            SparkDataType type = SparkSchema.SparkDataType.getRandomColumnType();
             columnsToBeAdded.add(new SparkColumn(columnName, table, type));
         }
         appendCreateTable(globalState.getDatabaseName() + "." + tableName);
@@ -71,12 +69,13 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
     protected void appendColumnDefinition(SparkColumn column) {
         sb.append(column.getName());
         sb.append(" ");
-        sb.append(column.getType());
-        appendColumnConstraint();
+        sb.append(column.getType().getSqlName());
+        appendColumnConstraint(column.getType());
     }
 
-    private void appendColumnConstraint() {
-        if (Randomly.getBoolean()) {
+    private void appendColumnConstraint(SparkDataType type) {
+        // Most columns are nullable: NULLs are what the optimizer's rules get wrong.
+        if (Randomly.getBoolean() || Randomly.getBoolean()) {
             return;
         }
 
@@ -87,7 +86,7 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
             break;
         case DEFAULT:
             sb.append(" DEFAULT ");
-            sb.append(SparkToStringVisitor.asString(gen.generateConstant()));
+            sb.append(SparkToStringVisitor.asString(SparkExpressionGenerator.generateNonNullConstant(type)));
             sb.append(" ");
             break;
         default:
