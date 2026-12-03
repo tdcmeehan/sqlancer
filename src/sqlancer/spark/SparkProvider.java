@@ -55,12 +55,17 @@ public class SparkProvider extends SQLProviderAdapter<SparkGlobalState, SparkOpt
 
     @Override
     public void generateDatabase(SparkGlobalState globalState) throws Exception {
-        for (int i = 0; i < Randomly.fromOptions(1, 2); i++) {
+        int nrTables = Randomly.fromOptions(1, 2, 2, 3, 3, 4);
+        for (int i = 0; i < nrTables; i++) {
             boolean success;
             do {
                 String tableName = globalState.getSchema().getFreeTableName();
                 SQLQueryAdapter qt = SparkTableGenerator.generate(globalState, tableName);
                 success = globalState.executeStatement(qt);
+                if (success && Randomly.getNotCachedInteger(0,
+                        100) < globalState.getDbmsSpecificOptions().emptyTableProbability) {
+                    globalState.keepEmpty(tableName);
+                }
             } while (!success);
         }
 

@@ -8,4 +8,8 @@ public class SparkBinaryOperation extends NewBinaryOperatorNode<SparkExpression>
     public SparkBinaryOperation(SparkExpression left, SparkExpression right, Operator op) {
         super(left, right, op);
     }
+
+    public Operator getOp() {
+        return op;
+    }
 }

@@ -36,6 +36,23 @@ public final class SparkErrors {
         errors.add("is not a valid grouping expression");
         errors.add("is not contained in either an aggregate function or the GROUP BY clause");
 
+        // --- Spark 4 error classes of well-typed queries: runtime errors of ANSI mode, and the analyzer's
+        // limits on subqueries and aggregates.
+        errors.add("DIVIDE_BY_ZERO");
+        errors.add("ARITHMETIC_OVERFLOW");
+        errors.add("NUMERIC_VALUE_OUT_OF_RANGE");
+        errors.add("CAST_OVERFLOW");
+        errors.add("CAST_INVALID_INPUT");
+        errors.add("DATETIME_OVERFLOW");
+        errors.add("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY");
+        errors.add("INVALID_SUBQUERY_EXPRESSION");
+        errors.add("MISSING_AGGREGATION");
+        errors.add("MISSING_GROUP_BY");
+        errors.add("GROUP_BY_AGGREGATE");
+        errors.add("NESTED_AGGREGATE_FUNCTION");
+        errors.add("INVALID_WHERE_CONDITION");
+        errors.add("ORDER_BY_POS_OUT_OF_RANGE");
+
         return errors;
     }
 

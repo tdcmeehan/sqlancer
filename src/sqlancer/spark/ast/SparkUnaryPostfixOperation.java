@@ -10,4 +10,8 @@ public class SparkUnaryPostfixOperation extends NewUnaryPostfixOperatorNode<Spar
         super(expr, op);
     }
 
+    public Operator getOp() {
+        return op;
+    }
+
 }

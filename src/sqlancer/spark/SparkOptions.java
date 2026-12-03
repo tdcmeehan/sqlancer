@@ -15,6 +15,8 @@ import com.beust.jcommander.Parameters;
 
 import sqlancer.DBMSSpecificOptions;
 import sqlancer.OracleFactory;
+import sqlancer.common.oracle.EETOracle;
+import sqlancer.common.oracle.NoRECOracle;
 import sqlancer.common.oracle.TLPWhereOracle;
 import sqlancer.common.oracle.TestOracle;
 import sqlancer.common.query.ExpectedErrors;
@@ -36,6 +38,18 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
     @Parameter(names = "--expected-errors-file", description = "A file of further expected errors, one per line: a substring of the error message, or a regular expression after 'regex:'. Empty lines and lines that start with '#' are skipped")
     public String expectedErrorsFile;
 
+    @Parameter(names = "--subquery-weight", description = "How many more times than other predicates EXISTS, IN and scalar subqueries are generated (0: as often)")
+    public int subqueryWeight = 1;
+
+    @Parameter(names = "--subqueries-in-conditions", description = "Generate EXISTS, IN and scalar subqueries only in conditions (WHERE, ON, HAVING, and the operands of AND, OR and NOT in them), and scalar ones only as an operand of a comparison there", arity = 1)
+    public boolean subqueriesInConditions;
+
+    @Parameter(names = "--max-rows-per-insert", description = "The most rows that one INSERT adds")
+    public int maxRowsPerInsert = 8;
+
+    @Parameter(names = "--empty-table-probability", description = "The probability, in percent, that a table gets no rows")
+    public int emptyTableProbability = 10;
+
     private List<String> extraErrors;
     private List<String> extraRegexErrors;
 
@@ -44,8 +58,21 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
             @Override
             public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
                 SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
-                ExpectedErrors expectedErrors = SparkErrors.expressionErrors(globalState);
-                return new TLPWhereOracle<>(globalState, gen, expectedErrors);
+                return new TLPWhereOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        NoREC {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
+                return new NoRECOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        EET {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
+                return new EETOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
             }
         };
     }
