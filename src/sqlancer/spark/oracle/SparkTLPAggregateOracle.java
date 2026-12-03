@@ -11,6 +11,7 @@ import sqlancer.Randomly;
 import sqlancer.common.query.SQLQueryAdapter;
 import sqlancer.common.query.SQLancerResultSet;
 import sqlancer.spark.SparkGlobalState;
+import sqlancer.spark.SparkSchema.SparkColumn;
 import sqlancer.spark.SparkSchema.SparkDataType;
 import sqlancer.spark.SparkToStringVisitor;
 import sqlancer.spark.ast.SparkAlias;
@@ -47,24 +48,40 @@ public class SparkTLPAggregateOracle extends SparkTLPBase {
                 : func.toString();
 
         List<SparkExpression> fetch = new ArrayList<>();
+        // ROLLUP, CUBE or GROUPING SETS of the key and other columns: a key can then have more than one row, of a
+        // group and of the sets without the other columns, so both sides merge their rows by the key.
+        boolean inSets = key != null && Randomly.getBoolean();
         if (key != null) {
             fetch.add(key);
-            select.setGroupByExpressions(List.of(key));
+            List<SparkExpression> keys = new ArrayList<>();
+            keys.add(key);
+            if (inSets) {
+                for (SparkColumn c : Randomly.subset(gen.getColumns())) {
+                    if (keys.size() < 4 && c != ((SparkColumnReference) key).getColumn()) {
+                        keys.add(new SparkColumnReference(c));
+                    }
+                }
+            }
+            select.setGroupByExpressions(keys);
+            if (inSets) {
+                gen.groupInSets(select);
+            }
         }
         fetch.add(aggregate);
-        select.setFetchColumns(fetch);
-        String originalQuery = SparkToStringVisitor.asString(select);
-        int columns = key == null ? 1 : 2;
-        List<String> firstResult = getRows(originalQuery, columns);
-
         List<SparkExpression> aliased = new ArrayList<>();
         if (key != null) {
             aliased.add(new SparkAlias(key, "key0"));
         }
         aliased.add(new SparkAlias(aggregate, "agg0"));
+        String merged = "SELECT " + (key == null ? "" : "key0, ") + merge + "(agg0) FROM (";
+        select.setFetchColumns(inSets ? aliased : fetch);
+        String originalQuery = inSets ? merged + SparkToStringVisitor.asString(select) + ") AS whole GROUP BY key0"
+                : SparkToStringVisitor.asString(select);
+        int columns = key == null ? 1 : 2;
+        List<String> firstResult = getRows(originalQuery, columns);
+
         select.setFetchColumns(aliased);
-        StringBuilder metamorphic = new StringBuilder("SELECT ");
-        metamorphic.append(key == null ? "" : "key0, ").append(merge).append("(agg0) FROM (");
+        StringBuilder metamorphic = new StringBuilder(merged);
         SparkExpression[] partitions = { predicate, negatedPredicate, isNullPredicate };
         for (int i = 0; i < partitions.length; i++) {
             if (i != 0) {

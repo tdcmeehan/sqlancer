@@ -41,10 +41,12 @@ import sqlancer.spark.ast.SparkOrderingTerm;
 import sqlancer.spark.ast.SparkPostfixText;
 import sqlancer.spark.ast.SparkScalarSubquery;
 import sqlancer.spark.ast.SparkSelect;
+import sqlancer.spark.ast.SparkSelect.Grouping;
 import sqlancer.spark.ast.SparkSetOperation;
 import sqlancer.spark.ast.SparkSetOperation.SetOperator;
 import sqlancer.spark.ast.SparkUnaryPostfixOperation;
 import sqlancer.spark.ast.SparkUnaryPrefixOperation;
+import sqlancer.spark.ast.SparkWindowFunction;
 import sqlancer.spark.oracle.SparkEETTransformer;
 
 /**
@@ -767,7 +769,7 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
             }
             SparkExpression query;
             switch (Randomly.fromOptions("PLAIN", "DISTINCT", "GROUP", "SETOP", "SETOP", "LIMIT", "UNION_LIMIT",
-                    "JOIN_LIMIT")) {
+                    "JOIN_LIMIT", "WINDOW", "WINDOW", "WINDOW")) {
             case "DISTINCT":
                 left.setDistinct(true);
                 query = left;
@@ -864,6 +866,26 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                         generateCrossComparison(1))));
                 query = limited(left, outputs);
                 break;
+            case "WINDOW":
+                // A ranking function ordered by every picked column, so that only rows equal in every output column
+                // tie; and half the time a filter above it that bounds the rank.
+                List<SparkExpression> partitionBy = new ArrayList<>();
+                for (SparkColumn c : Randomly.subset(picked)) {
+                    partitionBy.add(new SparkColumnReference(c));
+                }
+                List<SparkExpression> windowOrder = new ArrayList<>();
+                for (SparkColumn c : picked) {
+                    windowOrder.add(new SparkPostfixText(new SparkColumnReference(c),
+                            Randomly.fromOptions("", " DESC", " ASC NULLS LAST", " DESC NULLS FIRST")));
+                }
+                String rankName = "c" + picked.size();
+                List<SparkExpression> withRank = new ArrayList<>(fetch);
+                withRank.add(new SparkAlias(new SparkWindowFunction(
+                        Randomly.fromOptions("ROW_NUMBER", "RANK", "DENSE_RANK"), partitionBy, windowOrder), rankName));
+                outputs.add(new SparkColumn(rankName, derivedAlias, SparkDataType.INTEGER));
+                left.setFetchColumns(withRank);
+                query = Randomly.getBoolean() ? rankBounded(left, outputs) : left;
+                break;
             default:
                 query = left;
                 break;
@@ -897,6 +919,71 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
         outer.setOrderByClauses(orderBy);
         outer.setLimitClause(SparkConstant.createIntConstant(Randomly.fromOptions(0, 1, 2, 3, 5)));
         return outer;
+    }
+
+    // SELECT the columns of query FROM (query) WHERE its last column, a rank, is at most a small bound, and sometimes a
+    // further condition.
+    private SparkSelect rankBounded(SparkSelect query, List<SparkColumn> outputs) {
+        List<SparkColumn> innerColumns = new ArrayList<>();
+        SparkTable inner = new SparkTable(freshAlias("u"), innerColumns, false);
+        List<SparkExpression> fetch = new ArrayList<>();
+        for (SparkColumn output : outputs) {
+            SparkColumn column = new SparkColumn(output.getName(), inner, output.getType());
+            innerColumns.add(column);
+            fetch.add(new SparkAlias(new SparkColumnReference(column), output.getName()));
+        }
+        SparkExpression rank = new SparkColumnReference(innerColumns.get(innerColumns.size() - 1));
+        SparkBinaryComparisonOperator op = Randomly.fromOptions(SparkBinaryComparisonOperator.SMALLER_EQUALS,
+                SparkBinaryComparisonOperator.SMALLER, SparkBinaryComparisonOperator.EQUALS);
+        SparkExpression bound = new SparkBinaryOperation(rank,
+                SparkConstant.createIntConstant(Randomly.fromOptions(0, 1, 2, 3)), op);
+        if (Randomly.getBoolean()) {
+            bound = new SparkBinaryOperation(SparkConstant.createIntConstant(Randomly.fromOptions(1, 2, 3)), rank,
+                    SparkBinaryComparisonOperator.GREATER_EQUALS);
+        }
+        SparkSelect outer = new SparkSelect();
+        outer.setFromList(List.of(new SparkDerivedTable(query, inner)));
+        outer.setFetchColumns(fetch);
+        if (Randomly.getBooleanWithRatherLowProbability()) {
+            List<SparkColumn> previous = columns;
+            List<SparkColumn> previousLocal = localColumns;
+            List<List<SparkColumn>> previousItems = itemColumns;
+            columns = innerColumns;
+            localColumns = innerColumns;
+            itemColumns = List.of(innerColumns);
+            try {
+                bound = new SparkBinaryOperation(bound, generateCondition(), SparkBinaryLogicalOperator.AND);
+            } finally {
+                columns = previous;
+                localColumns = previousLocal;
+                itemColumns = previousItems;
+            }
+        }
+        outer.setWhereClause(bound);
+        return outer;
+    }
+
+    // GROUP BY its expressions in ROLLUP, CUBE or GROUPING SETS, each set with or without the first expression, which
+    // is in at least one set.
+    public void groupInSets(SparkSelect select) {
+        int n = select.getGroupByExpressions().size();
+        Grouping grouping = Randomly.fromOptions(Grouping.ROLLUP, Grouping.CUBE, Grouping.SETS);
+        // CUBE of n expressions is 2^n grouping sets: past a few, a query of small tables runs for minutes.
+        if (grouping == Grouping.CUBE && n > 3) {
+            grouping = Grouping.ROLLUP;
+        }
+        List<List<Integer>> sets = new ArrayList<>();
+        if (grouping == Grouping.SETS) {
+            List<Integer> all = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                all.add(i);
+            }
+            sets.add(all);
+            for (int k = Randomly.smallNumber(); k > 0; k--) {
+                sets.add(Randomly.subset(all).stream().sorted().collect(Collectors.toList()));
+            }
+        }
+        select.setGrouping(grouping, sets);
     }
 
     @Override
