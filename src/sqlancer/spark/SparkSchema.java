@@ -84,9 +84,10 @@ public class SparkSchema extends AbstractSchema<SparkGlobalState, SparkTable> {
                 while (rs.next()) {
                     String columnName = rs.getString("col_name");
                     String dataType = rs.getString("data_type");
-                    // Filter out Spark partition info or comments usually at bottom of describe
+                    // The columns end at the first empty or "#" row: the sections after it (partitioning, column
+                    // default values) name columns again.
                     if (columnName.startsWith("#") || columnName.isEmpty()) {
-                        continue;
+                        break;
                     }
 
                     columns.add(new SparkColumn(columnName, null, getColumnType(dataType)));

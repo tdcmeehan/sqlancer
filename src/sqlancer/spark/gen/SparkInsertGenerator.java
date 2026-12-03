@@ -42,5 +42,6 @@ public class SparkInsertGenerator extends AbstractInsertGenerator<SparkColumn> {
         insertColumns(columns);
 
         SparkErrors.addInsertErrors(errors);
+        globalState.getDbmsSpecificOptions().addExtraErrors(errors);
     }
 }

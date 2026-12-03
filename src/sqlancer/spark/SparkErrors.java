@@ -43,6 +43,13 @@ public final class SparkErrors {
         errors.addAll(getExpressionErrors());
     }
 
+    // The expression errors, and those of --expected-errors-file.
+    public static ExpectedErrors expressionErrors(SparkGlobalState globalState) {
+        ExpectedErrors errors = ExpectedErrors.newErrors().with(getExpressionErrors()).build();
+        globalState.getDbmsSpecificOptions().addExtraErrors(errors);
+        return errors;
+    }
+
     public static List<String> getInsertErrors() {
         ArrayList<String> errors = new ArrayList<>();
 

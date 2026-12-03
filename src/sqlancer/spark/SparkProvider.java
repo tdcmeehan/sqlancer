@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Properties;
 
 import com.google.auto.service.AutoService;
 
@@ -78,8 +79,6 @@ public class SparkProvider extends SQLProviderAdapter<SparkGlobalState, SparkOpt
 
     @Override
     public SQLConnection createDatabase(SparkGlobalState globalState) throws SQLException {
-        String username = globalState.getOptions().getUserName();
-        String password = globalState.getOptions().getPassword();
         String host = globalState.getOptions().getHost();
         int port = globalState.getOptions().getPort();
 
@@ -92,26 +91,25 @@ public class SparkProvider extends SQLProviderAdapter<SparkGlobalState, SparkOpt
 
         String databaseName = globalState.getDatabaseName();
 
-        // Spark uses the Hive driver for JDBC usually
-        String url = String.format("jdbc:hive2://%s:%d/%s", host, port, "default");
-
-        // Connect to default to create the fuzzing DB
-        Connection con = DriverManager.getConnection(url, username, password);
+        // Spark Connect's JDBC driver: each connection is a session of its own, so the session's
+        // current database and confs are set on the one connection that the run keeps.
+        String url = String.format("jdbc:sc://%s:%d", host, port);
+        Connection con = DriverManager.getConnection(url, new Properties());
         try (Statement s = con.createStatement()) {
             s.execute("DROP DATABASE IF EXISTS " + databaseName + " CASCADE");
         }
         try (Statement s = con.createStatement()) {
             s.execute("CREATE DATABASE " + databaseName);
         }
-        con.close();
-
-        // Connect to the specific fuzzing DB
-        con = DriverManager.getConnection(String.format("jdbc:hive2://%s:%d/%s", host, port, databaseName), username,
-                password);
         try (Statement s = con.createStatement()) {
-            // This allows casting things like BOOLEAN to DATE/TIMESTAMP, which the
-            // generator loves to do.
-            s.execute("SET spark.sql.ansi.enabled=false");
+            s.execute("USE " + databaseName);
+        }
+        if (!globalState.getDbmsSpecificOptions().ansi) {
+            try (Statement s = con.createStatement()) {
+                // This allows casting things like BOOLEAN to DATE/TIMESTAMP, which the
+                // generator loves to do.
+                s.execute("SET spark.sql.ansi.enabled=false");
+            }
         }
         return new SQLConnection(con);
     }

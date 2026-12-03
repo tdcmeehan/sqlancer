@@ -63,6 +63,8 @@ public class SparkTableGenerator extends AbstractTableGenerator<SparkColumn> {
         // TODO: randomly add some predefined TABLEPROPERTIES
 
         SparkErrors.addExpressionErrors(errors);
+        errors.add("INVALID_DEFAULT_VALUE");
+        globalState.getDbmsSpecificOptions().addExtraErrors(errors);
     }
 
     @Override
