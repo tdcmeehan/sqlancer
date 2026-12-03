@@ -15,12 +15,17 @@ import com.beust.jcommander.Parameters;
 
 import sqlancer.DBMSSpecificOptions;
 import sqlancer.OracleFactory;
+import sqlancer.common.oracle.CompositeTestOracle;
 import sqlancer.common.oracle.EETOracle;
 import sqlancer.common.oracle.NoRECOracle;
 import sqlancer.common.oracle.TLPWhereOracle;
 import sqlancer.common.oracle.TestOracle;
 import sqlancer.common.query.ExpectedErrors;
 import sqlancer.spark.gen.SparkExpressionGenerator;
+import sqlancer.spark.oracle.SparkTLPAggregateOracle;
+import sqlancer.spark.oracle.SparkTLPDistinctOracle;
+import sqlancer.spark.oracle.SparkTLPGroupByOracle;
+import sqlancer.spark.oracle.SparkTLPHavingOracle;
 
 @Parameters(separators = "=", commandDescription = "Spark SQL over Spark Connect (default port: "
         + SparkOptions.DEFAULT_PORT + ", default host: " + SparkOptions.DEFAULT_HOST + ")")
@@ -68,11 +73,47 @@ public class SparkOptions implements DBMSSpecificOptions<SparkOptions.SparkOracl
                 return new NoRECOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
             }
         },
+        TLPAggregate {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPAggregateOracle(globalState);
+            }
+        },
+        TLPGroupBy {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPGroupByOracle(globalState);
+            }
+        },
+        TLPDistinct {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPDistinctOracle(globalState);
+            }
+        },
+        TLPHaving {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
+                return new SparkTLPHavingOracle(globalState);
+            }
+        },
         EET {
             @Override
             public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws SQLException {
                 SparkExpressionGenerator gen = new SparkExpressionGenerator(globalState);
                 return new EETOracle<>(globalState, gen, SparkErrors.expressionErrors(globalState));
+            }
+        },
+        QueryPartitioning {
+            @Override
+            public TestOracle<SparkGlobalState> create(SparkGlobalState globalState) throws Exception {
+                List<TestOracle<SparkGlobalState>> oracles = new ArrayList<>();
+                oracles.add(TLPWhere.create(globalState));
+                oracles.add(TLPAggregate.create(globalState));
+                oracles.add(TLPGroupBy.create(globalState));
+                oracles.add(TLPDistinct.create(globalState));
+                oracles.add(TLPHaving.create(globalState));
+                return new CompositeTestOracle<>(oracles, globalState);
             }
         };
     }

@@ -29,6 +29,26 @@ public class TestSparkTLP {
     }
 
     @Test
+    public void testSparkTLPAggregate() {
+        run("TLPAggregate");
+    }
+
+    @Test
+    public void testSparkTLPGroupBy() {
+        run("TLPGroupBy");
+    }
+
+    @Test
+    public void testSparkTLPDistinct() {
+        run("TLPDistinct");
+    }
+
+    @Test
+    public void testSparkTLPHaving() {
+        run("TLPHaving");
+    }
+
+    @Test
     public void testSparkEET() {
         run("EET");
     }
