@@ -45,6 +45,9 @@ public class MainOptions {
     @Parameter(names = "--log-each-select", description = "Logs every statement issued", arity = 1)
     private boolean logEachSelect = true; // NOPMD
 
+    @Parameter(names = "--log-each-database", description = "With --log-each-select, writes the statements of each database to a file of its own (<database>-cur-<n>.log) instead of over those of the database of the same name before it", arity = 1)
+    private boolean logEachDatabase; // NOPMD
+
     @Parameter(names = "--log-execution-time", description = "Logs the execution time of each statement (requires --log-each-select to be enabled)", arity = 1)
     private boolean logExecutionTime = true; // NOPMD
 
@@ -164,6 +167,10 @@ public class MainOptions {
 
     public boolean logEachSelect() {
         return logEachSelect;
+    }
+
+    public boolean logEachDatabase() {
+        return logEachDatabase;
     }
 
     public boolean printAllStatements() {

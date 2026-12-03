@@ -120,6 +120,10 @@ public final class Main {
             logEachSelect = options.logEachSelect();
             if (logEachSelect) {
                 curFile = new File(dir, databaseName + "-cur.log");
+                // A thread creates its databases under one name, one after another.
+                for (int n = 0; options.logEachDatabase() && (n == 0 || curFile.exists()); n++) {
+                    curFile = new File(dir, databaseName + "-cur-" + n + ".log");
+                }
             }
             logQueryPlan = options.logQueryPlan();
             if (logQueryPlan) {
