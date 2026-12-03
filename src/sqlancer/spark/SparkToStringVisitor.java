@@ -8,6 +8,7 @@ import sqlancer.spark.ast.SparkCaseWhen;
 import sqlancer.spark.ast.SparkCastOperation;
 import sqlancer.spark.ast.SparkConstant;
 import sqlancer.spark.ast.SparkDerivedTable;
+import sqlancer.spark.ast.SparkDistinctArgument;
 import sqlancer.spark.ast.SparkExists;
 import sqlancer.spark.ast.SparkExpression;
 import sqlancer.spark.ast.SparkInSubquery;
@@ -45,6 +46,9 @@ public class SparkToStringVisitor extends NewToStringVisitor<SparkExpression> {
             visit((SparkAliasedTableReference) expr);
         } else if (expr instanceof SparkWindowFunction) {
             visit((SparkWindowFunction) expr);
+        } else if (expr instanceof SparkDistinctArgument) {
+            sb.append("DISTINCT ");
+            visit(((SparkDistinctArgument) expr).getExpr());
         } else {
             throw new AssertionError(expr.getClass());
         }

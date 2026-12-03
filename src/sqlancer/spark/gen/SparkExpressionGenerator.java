@@ -30,6 +30,7 @@ import sqlancer.spark.ast.SparkCastOperation;
 import sqlancer.spark.ast.SparkColumnReference;
 import sqlancer.spark.ast.SparkConstant;
 import sqlancer.spark.ast.SparkDerivedTable;
+import sqlancer.spark.ast.SparkDistinctArgument;
 import sqlancer.spark.ast.SparkExists;
 import sqlancer.spark.ast.SparkExpression;
 import sqlancer.spark.ast.SparkFunction;
@@ -73,6 +74,8 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
     private List<SparkColumn> localColumns = new ArrayList<>();
     private int aliasCounter;
     private int subqueryDepth;
+    // Whether the next aggregate that aggregate() makes is of the DISTINCT values of its argument.
+    private boolean distinctArgument;
     // Whether the expression being generated is a condition: a WHERE, ON or HAVING, or an operand of AND, OR or
     // NOT in one. With --subqueries-in-conditions, EXISTS, IN and scalar subqueries are generated only there.
     private boolean inCondition;
@@ -512,24 +515,43 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 options.add(SparkAggregateFunction.SUM);
             }
             SparkAggregateFunction func = Randomly.fromList(options);
+            if (func != SparkAggregateFunction.COUNT_STAR && Randomly.getBooleanWithRatherLowProbability()) {
+                return typed(distinctAggregate(func, type, depth), type);
+            }
             return typed(aggregate(func, type, depth), type);
         } finally {
             allowAggregates = previous;
         }
     }
 
+    // func(DISTINCT ...) of a type as aggregate gives it; COUNT(*) has no DISTINCT form and stays as it is.
+    public SparkExpression distinctAggregate(SparkAggregateFunction func, SparkDataType resultType, int depth) {
+        distinctArgument = true;
+        try {
+            return aggregate(func, resultType, depth);
+        } finally {
+            distinctArgument = false;
+        }
+    }
+
     // An aggregate whose result has the given type: COUNT and SUM of integers are BIGINT.
     public SparkExpression aggregate(SparkAggregateFunction func, SparkDataType resultType, int depth) {
+        // Only this aggregate's argument is DISTINCT, not those of the aggregates of its subqueries.
+        boolean distinct = distinctArgument;
+        distinctArgument = false;
         switch (func) {
         case COUNT_STAR:
             return typed(new SparkFunction<>(List.of(star()), SparkAggregateFunction.COUNT), SparkDataType.BIGINT);
         case COUNT:
-            return typed(new SparkFunction<>(List.of(generateExpression(getRandomType(), depth + 1)), func),
+            return typed(
+                    new SparkFunction<>(List.of(argument(generateExpression(getRandomType(), depth + 1), distinct)),
+                            func),
                     SparkDataType.BIGINT);
         case SUM:
             SparkDataType argType = resultType == SparkDataType.DECIMAL ? SparkDataType.DECIMAL
                     : Randomly.fromOptions(SparkDataType.INTEGER, SparkDataType.BIGINT);
-            SparkExpression sum = new SparkFunction<>(List.of(generateExpression(argType, depth + 1)), func);
+            SparkExpression sum = new SparkFunction<>(
+                    List.of(argument(generateExpression(argType, depth + 1), distinct)), func);
             if (resultType == SparkDataType.DECIMAL) {
                 // SUM of DECIMAL(10,2) is DECIMAL(20,2): the same scale.
                 return typed(sum, SparkDataType.DECIMAL);
@@ -537,10 +559,16 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
             return typed(sum, SparkDataType.BIGINT);
         case MIN:
         case MAX:
-            return typed(new SparkFunction<>(List.of(generateExpression(resultType, depth + 1)), func), resultType);
+            return typed(
+                    new SparkFunction<>(List.of(argument(generateExpression(resultType, depth + 1), distinct)), func),
+                    resultType);
         default:
             throw new AssertionError(func);
         }
+    }
+
+    private static SparkExpression argument(SparkExpression expr, boolean distinct) {
+        return distinct ? new SparkDistinctArgument(expr) : expr;
     }
 
     public static SparkExpression star() {
@@ -779,16 +807,28 @@ public class SparkExpressionGenerator extends TypedExpressionGenerator<SparkExpr
                 left.setGroupByExpressions(
                         picked.stream().map(c -> new SparkColumnReference(c)).collect(Collectors.toList()));
                 SparkAggregateFunction func = Randomly.fromOptions(SparkAggregateFunction.COUNT_STAR,
-                        SparkAggregateFunction.SUM, SparkAggregateFunction.MAX);
+                        SparkAggregateFunction.COUNT, SparkAggregateFunction.SUM, SparkAggregateFunction.MAX);
                 SparkDataType aggType = func == SparkAggregateFunction.MAX ? getRandomType()
                         : Randomly.fromOptions(SparkDataType.BIGINT, SparkDataType.DECIMAL);
-                if (func == SparkAggregateFunction.COUNT_STAR) {
+                if (func == SparkAggregateFunction.COUNT_STAR || func == SparkAggregateFunction.COUNT) {
                     aggType = SparkDataType.BIGINT;
                 }
                 List<SparkExpression> withAggregate = new ArrayList<>(fetch);
                 String aggName = "c" + picked.size();
-                withAggregate.add(new SparkAlias(aggregate(func, aggType, 1), aggName));
+                // Half the time an aggregate of DISTINCT values, and then sometimes a plain one beside it.
+                boolean distinct = Randomly.getBoolean();
+                withAggregate.add(new SparkAlias(
+                        distinct ? distinctAggregate(func, aggType, 1) : aggregate(func, aggType, 1), aggName));
                 outputs.add(new SparkColumn(aggName, derivedAlias, aggType));
+                if (distinct && Randomly.getBoolean()) {
+                    SparkAggregateFunction plain = Randomly.fromOptions(SparkAggregateFunction.COUNT_STAR,
+                            SparkAggregateFunction.SUM, SparkAggregateFunction.MIN);
+                    SparkDataType plainType = plain == SparkAggregateFunction.MIN ? getRandomType()
+                            : SparkDataType.BIGINT;
+                    String plainName = "c" + (picked.size() + 1);
+                    withAggregate.add(new SparkAlias(aggregate(plain, plainType, 1), plainName));
+                    outputs.add(new SparkColumn(plainName, derivedAlias, plainType));
+                }
                 left.setFetchColumns(withAggregate);
                 if (Randomly.getBooleanWithRatherLowProbability()) {
                     // Outside an aggregate, HAVING can name only the grouped columns, in subqueries too.
